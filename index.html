@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="el">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Πληκτρολόγιο με τα μάτια</title>
+<style>
+:root{--bg:#eef2f4;--fg:#10262e;--key:#fff;--hot:#ffc233}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1b21;--fg:#e8f1f3;--key:#19323c;--hot:#a87400}}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif;display:flex;flex-direction:column;gap:8px;user-select:none;-webkit-user-select:none;touch-action:manipulation;padding:max(8px,env(safe-area-inset-top)) 8px max(8px,env(safe-area-inset-bottom))}
+#out{height:18%;flex-shrink:0;overflow:auto;font-size:1.6rem;white-space:pre-wrap;overflow-wrap:anywhere}
+#msg{font-size:.95rem;min-height:2.6em}
+#grid{flex:1;display:grid;grid-template:repeat(3,1fr)/1fr 1fr;gap:10px}
+.k{border:0;border-radius:14px;color:var(--fg);font-size:clamp(1.2rem,6.5vw,1.8rem);letter-spacing:.08em;padding:4px;overflow:hidden;background:linear-gradient(to top,var(--hot) var(--p,0%),var(--key) var(--p,0%))}
+.k.on{outline:4px solid var(--hot)}
+.k.target{background:var(--hot)}
+#go{font-size:1.1rem;padding:14px;border-radius:10px;border:0;background:var(--fg);color:var(--bg)}
+#bar{display:flex;flex-wrap:wrap;gap:6px}#bar button{flex:1;padding:10px 4px;border:0;border-radius:10px;background:var(--key);color:var(--fg);font-size:.85rem}
+video{display:none;position:fixed;top:8px;right:8px;width:96px;border-radius:12px;transform:scaleX(-1)}
+</style>
+</head>
+<body>
+<div id="out" aria-live="polite"></div>
+<p id="msg">Στήριξε το κινητό σταθερά, στο ύψος των ματιών, με καλό φως.</p>
+<button id="go">Νέα βαθμονόμηση</button>
+<div id="bar"><button id="gest">Κινήσεις</button><button id="prac">Εξάσκηση</button><button id="mid">Διόρθωση κέντρου</button><button id="old">Αποθηκευμένη</button><button id="speed">Χρόνος: 1,2″</button><button id="clear">Διαγραφή μνήμης</button></div>
+<div id="grid"></div>
+<video playsinline muted></video>
+<script type="module">
+const $=s=>document.querySelector(s), video=$('video'), grid=$('#grid'), msg=$('#msg');
+const groups=['ΑΒΓΔΕ','ΖΗΘΙΚ','ΛΜΝΞΟ','ΠΡΣΤ','ΥΦΧΨΩ'];
+const keys=[...Array(6)].map(()=>grid.appendChild(Object.assign(document.createElement('button'),{className:'k'})));
+let open=null,text='',loading=false,model=null,W=null,mean,std,hot=-1,wait=0,sx=null,sy=null;
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v,(_,x)=>typeof x==='number'?Math.round(x*1e6)/1e6:x));return true}catch{return false}};
+let dwell=load('dwell',1200),words=load('words',{});
+text=load('text','');
+'ΚΑΙ ΝΑ ΤΟ ΘΑ ΔΕΝ ΜΕ ΤΗΝ ΓΙΑ ΕΙΝΑΙ ΘΕΛΩ ΝΑΙ ΟΧΙ ΝΕΡΟ ΠΟΝΑΩ ΒΟΗΘΕΙΑ ΕΥΧΑΡΙΣΤΩ ΚΑΛΗΜΕΡΑ ΚΑΛΗΣΠΕΡΑ ΦΑΓΗΤΟ ΤΟΥΑΛΕΤΑ ΚΡΥΩΝΩ ΖΕΣΤΗ ΜΑΜΑ ΜΠΑΜΠΑ ΤΩΡΑ ΜΕΤΑ ΠΟΛΥ ΛΙΓΟ ΚΑΛΑ ΕΓΩ ΕΣΥ ΠΟΥ ΤΙ ΠΩΣ ΓΙΑΤΙ ΜΟΥ ΣΟΥ'.split(' ').forEach(w=>words[w]??=1);
+'ΕΝΑ ΜΙΑ ΑΠΟ ΣΤΟ ΣΤΗΝ ΤΟΥ ΤΗΣ ΤΑ ΤΙΣ ΟΤΙ ΑΝ ΑΛΛΑ ΟΠΩΣ ΕΔΩ ΕΚΕΙ ΑΥΤΟ ΟΛΑ ΚΑΤΙ ΤΙΠΟΤΑ ΜΠΟΡΩ ΕΧΩ ΕΧΕΙΣ ΚΑΝΩ ΠΑΩ ΕΛΑ ΔΩΣΕ ΠΕΣ ΦΕΡΕ ΚΑΛΗΝΥΧΤΑ ΠΑΡΑΚΑΛΩ ΣΥΓΝΩΜΗ ΔΙΨΑΩ ΠΕΙΝΑΩ ΝΥΣΤΑΖΩ ΚΟΥΡΑΣΤΗΚΑ ΓΙΑΤΡΟΣ ΦΑΡΜΑΚΟ ΠΟΝΟΣ ΚΕΦΑΛΙ ΧΕΡΙ ΠΟΔΙ ΠΛΑΤΗ ΚΡΕΒΑΤΙ ΠΑΡΑΘΥΡΟ ΦΩΣ ΤΗΛΕΦΩΝΟ ΤΗΛΕΟΡΑΣΗ ΣΠΙΤΙ ΣΗΜΕΡΑ ΑΥΡΙΟ ΧΘΕΣ ΩΡΑ ΑΓΑΠΩ ΜΟΝΟ ΞΑΝΑ ΣΙΓΑ ΓΡΗΓΟΡΑ'.split(' ').forEach(w=>words[w]??=1);
+// chance that each key leads to the next letter, from the known words
+function chances(){
+  const pre=text.split(' ').pop(),p=Array(6).fill(0);let total=0;
+  for(const[w,n]of Object.entries(words)){
+    if(!w.startsWith(pre))continue;
+    const ch=w[pre.length];
+    const j=open===null?(ch?groups.findIndex(g=>g.includes(ch)):pre?5:-1):ch?keys.findIndex(k=>k.textContent===ch):-1;
+    if(j>=0){p[j]+=n;total+=n}
+  }
+  return p.map(v=>total?v/total:0);
+}
+const suggest=()=>{const pre=text.split(' ').pop();return Object.keys(words).filter(w=>w.startsWith(pre)&&w!==pre).sort((a,b)=>words[b]-words[a]).slice(0,3)};
+const learn=w=>{if(w){words[w]=(words[w]||0)+1;save('words',words)}};
+function speak(t){
+  if(!window.speechSynthesis||!t.trim())return;
+  const u=new SpeechSynthesisUtterance(t.toLocaleLowerCase('el'));u.lang='el-GR';u.rate=.9;
+  speechSynthesis.cancel();speechSynthesis.speak(u);
+}
+function draw(){
+  const [s1='',s2='']=suggest();
+  const l=open===null?[...groups,'Κενό / Άλλα']:open===5?['Κενό','Σβήσε','Άλλα',s1,s2,'Πίσω']:open===6?['Πες το','Σβήσε λέξη','Σβήσε όλα','Βοήθεια','','Πίσω']:[...groups[open],...Array(5-groups[open].length).fill(''),'Πίσω'];
+  keys.forEach((k,i)=>{k.textContent=l[i];k.style.opacity=l[i]?1:.25});
+  const out=$('#out');out.textContent=text+'▏';out.scrollTop=out.scrollHeight;
+  save('text',text);
+}
+function press(i){
+  const v=keys[i].textContent;
+  if(!v)return;
+  if(open===null)open=i;
+  else if(v==='Άλλα')open=6;
+  else{
+    if(open===5&&(i===3||i===4)){text=text.replace(/[^ ]*$/,'')+v+' ';learn(v)}
+    else if(v==='Κενό'){learn(text.split(' ').pop());text+=' '}
+    else if(v==='Σβήσε')text=text.slice(0,-1);
+    else if(v==='Σβήσε λέξη')text=text.replace(/[^ ]* *$/,'');
+    else if(v==='Σβήσε όλα')text='';
+    else if(v==='Πες το')speak(text);
+    else if(v==='Βοήθεια')speak('Βοήθεια! Ελάτε, παρακαλώ.');
+    else if(v!=='Πίσω')text+=v;
+    open=null;
+  }
+  draw();
+}
+keys.forEach((k,i)=>k.onclick=()=>{if(!prac)press(i)});
+draw();
+function features(r){
+  const p=r.faceLandmarks[0], a=video.videoHeight/video.videoWidth;
+  const b=Object.fromEntries(r.faceBlendshapes[0].categories.map(c=>[c.categoryName,c.score]));
+  if(b.eyeBlinkLeft>.65||b.eyeBlinkRight>.65)return null;
+  const eye=(i,j,c)=>{
+    const dx=p[j].x-p[i].x,dy=(p[j].y-p[i].y)*a,n=dx*dx+dy*dy;
+    const x=p[c].x-p[i].x,y=(p[c].y-p[i].y)*a;
+    return[(x*dx+y*dy)/n,(y*dx-x*dy)/n];
+  };
+  const l=eye(33,133,468),q=eye(362,263,473);
+  const open=(i,j,u,v)=>Math.hypot(p[u].x-p[v].x,(p[u].y-p[v].y)*a)/Math.hypot(p[i].x-p[j].x,(p[i].y-p[j].y)*a);
+  const out=[(open(33,133,159,145)+open(362,263,386,374))/2,(l[0]+q[0])/2,(l[1]+q[1])/2,
+    (b.eyeLookDownLeft+b.eyeLookDownRight-b.eyeLookUpLeft-b.eyeLookUpRight)/2,
+    (b.eyeLookOutLeft+b.eyeLookInRight-b.eyeLookInLeft-b.eyeLookOutRight)/2,
+    p[1].x,p[1].y,p[1].x-(p[234].x+p[454].x)/2,p[1].y-(p[10].y+p[152].y)/2];
+  out.e=eyePixels(p);
+  return out;
+}
+let refs=[],ref=null,last=[],seen=0,prev=0,held=0;
+function pose(r){
+  const p=r.faceLandmarks[0],a=video.videoHeight/video.videoWidth;
+  const w=Math.hypot(p[454].x-p[234].x,(p[454].y-p[234].y)*a);
+  return{x:p[1].x,y:p[1].y,w,roll:Math.atan((p[263].y-p[33].y)*a/(p[263].x-p[33].x)),
+    yaw:(p[1].x-(p[234].x+p[454].x)/2)/w,pitch:(p[1].y-(p[10].y+p[152].y)/2)*a/w};
+}
+// camera image is not mirrored: larger x means the user moved to their left
+function drift(c,o){
+  if(c.x-o.x>.1)return'Πήγαινε λίγο δεξιά';
+  if(o.x-c.x>.1)return'Πήγαινε λίγο αριστερά';
+  if(c.y-o.y>.1)return'Πήγαινε λίγο πιο ψηλά';
+  if(o.y-c.y>.1)return'Πήγαινε λίγο πιο χαμηλά';
+  if(c.w>o.w*1.22)return'Απομακρύνσου λίγο';
+  if(c.w<o.w*.8)return'Πλησίασε λίγο';
+  if(Math.abs(c.roll-o.roll)>.18)return'Μη γέρνεις το κεφάλι';
+  if(Math.abs(c.yaw-o.yaw)>.15||Math.abs(c.pitch-o.pitch)>.12)return'Γύρνα το κεφάλι όπως πριν';
+  return'';
+}
+const say=t=>{if(msg.textContent!==t)msg.textContent=t};
+// small neural net on the eye pixels: learns what the ridge model gets wrong
+const cv=document.createElement('canvas');cv.width=24;cv.height=24;
+const cx=cv.getContext('2d',{willReadFrequently:true});
+function eyePixels(p){
+  const vw=video.videoWidth,vh=video.videoHeight;
+  [[33,133],[362,263]].forEach(([i,j],n)=>{
+    const w=Math.hypot((p[j].x-p[i].x)*vw,(p[j].y-p[i].y)*vh)*1.3;
+    cx.drawImage(video,(p[i].x+p[j].x)/2*vw-w/2,(p[i].y+p[j].y)/2*vh-w/4,w,w/2,0,n*12,24,12);
+  });
+  const d=cx.getImageData(0,0,24,24).data,g=new Float32Array(576);
+  let m=0,v=0;
+  for(let i=0;i<576;i++){g[i]=d[i*4]*.3+d[i*4+1]*.59+d[i*4+2]*.11;m+=g[i]/576}
+  for(let i=0;i<576;i++)v+=(g[i]-m)**2/576;
+  return g.map(q=>(q-m)/(Math.sqrt(v)||1)/8);
+}
+const H=16;
+let net=load('net',null),scores=[];
+const forward=(n,e)=>{
+  const h=n.a.map((w,k)=>{let t=n.b[k];for(let i=0;i<576;i++)t+=w[i]*e[i];return Math.tanh(t)});
+  return{h,o:n.c.map(w=>w.reduce((t,q,k)=>t+q*h[k],0))};
+};
+const ridge=f=>{const v=norm(f);return W.map(w=>w.reduce((a,q,i)=>a+q*v[i],0))};
+function trainNet(d){
+  d=d.filter(q=>q.f.e);
+  if(new Set(d.map(q=>Math.round(q.x)+','+Math.round(q.y))).size<20)return;
+  const n={a:[...Array(H)].map(()=>Array.from({length:576},()=>(Math.random()-.5)*.1)),b:Array(H).fill(0),c:[Array(H).fill(0),Array(H).fill(0)],use:!!net?.use};
+  const t=d.map(q=>{const r=ridge(q.f);return[(q.x-r[0])/innerHeight,(q.y-r[1])/innerHeight]});
+  for(let step=0;step<5000;step++){
+    const j=Math.random()*d.length|0,e=d[j].f.e,{h,o}=forward(n,e),lr=.02*(1-step/6000);
+    const err=[o[0]-t[j][0],o[1]-t[j][1]];
+    for(let k=0;k<H;k++){
+      const gh=(err[0]*n.c[0][k]+err[1]*n.c[1][k])*(1-h[k]*h[k]),w=n.a[k];
+      for(let i=0;i<576;i++)w[i]-=lr*(gh*e[i]+.002*w[i]);
+      n.b[k]-=lr*gh;
+      for(let m=0;m<2;m++)n.c[m][k]-=lr*(err[m]*h[k]+.002*n.c[m][k]);
+    }
+  }
+  net=n;save('net',net);
+}
+function predict(f,withNet=net?.use){
+  const r=ridge(f);
+  if(!withNet||!net||!f.e)return r;
+  return forward(net,f.e).o.map((q,i)=>r[i]+Math.max(-.12,Math.min(.12,q))*innerHeight);
+}
+// ridge regression
+function solve(A,b){
+  const n=b.length,M=A.map((r,i)=>[...r,b[i]]);
+  for(let c=0;c<n;c++){
+    for(let r=c+1;r<n;r++){const f=M[r][c]/M[c][c];for(let k=c;k<=n;k++)M[r][k]-=f*M[c][k]}
+  }
+  const x=Array(n).fill(0);
+  for(let r=n-1;r>=0;r--){let s=M[r][n];for(let k=r+1;k<n;k++)s-=M[r][k]*x[k];x[r]=s/M[r][r]}
+  return x;
+}
+const norm=f=>{
+  const z=f.map((v,i)=>(v-mean[i])/std[i]);
+  // curved terms for the iris position, limited so a stray value can't blow up
+  const x=Math.max(-2.5,Math.min(2.5,z[1])),y=Math.max(-2.5,Math.min(2.5,z[2]));
+  return[1,...z,x*x,y*y,x*y];
+};
+function stats(d){
+  const F=d.map(q=>q.f);
+  mean=F[0].map((_,i)=>F.reduce((s,f)=>s+f[i],0)/F.length);
+  std=mean.map((m,i)=>Math.sqrt(F.reduce((s,f)=>s+(f[i]-m)**2,0)/F.length)||1);
+}
+const fit=set=>{
+  const X=set.map(q=>norm(q.f));
+  return['x','y'].map(t=>solve(
+    X[0].map((_,i)=>X[0].map((_,j)=>X.reduce((s,r)=>s+r[i]*r[j],0)+(i===j&&i?3:0))),
+    X[0].map((_,i)=>X.reduce((s,r,n)=>s+r[i]*set[n][t],0))));
+};
+function train(d){
+  fix=[0,0];center=null;
+  stats(d);
+  W=fit(d);
+  // fit again without the 12% of samples the first fit misses by the most
+  const miss=d.map(q=>{const[x,y]=ridge(q.f);return Math.hypot(x-q.x,y-q.y)});
+  const limit=[...miss].sort((p,q)=>p-q)[Math.floor((miss.length-1)*.88)];
+  const kept=d.filter((_,n)=>miss[n]<=limit);
+  W=fit(kept);
+  trainNet(kept);
+}
+async function finish(samples,poses){
+  const session={id:Date.now(),s:samples.map(q=>({f:q.f,x:q.x/innerWidth,y:q.y/innerHeight})),p:poses};
+  let all=[...load('cals',[]),session].slice(-4),ok=save('cals',all);
+  while(!ok&&all.length>1){all=all.slice(1);ok=save('cals',all)} // storage full: drop the oldest
+  addEyes(session.id,0,session.s.map(q=>q.f.e)).then(()=>pruneEyes(all));
+  apply([...await withEyes(all),session]); // today's samples count twice
+  if(!ok)alert('Η βαθμονόμηση δεν αποθηκεύτηκε.');
+}
+// eye images are too big for localStorage, so they live in IndexedDB
+const db=new Promise(res=>{try{const q=indexedDB.open('gaze',1);q.onupgradeneeded=()=>q.result.createObjectStore('eyes');q.onsuccess=()=>res(q.result);q.onerror=()=>res(null)}catch{res(null)}});
+const idb=async(mode,op)=>{const d=await db;if(!d)return;return new Promise(res=>{try{const t=d.transaction('eyes',mode),q=op(t.objectStore('eyes'));t.oncomplete=()=>res(q.result);t.onerror=t.onabort=()=>res()}catch{res()}})};
+async function addEyes(id,at,es){
+  if(!id)return;
+  const a=await idb('readonly',o=>o.get(id))||[];
+  es.forEach((e,i)=>a[at+i]=e);
+  await idb('readwrite',o=>o.put(a,id));
+}
+async function withEyes(all){
+  for(const c of all){
+    const a=c.id&&await idb('readonly',o=>o.get(c.id));
+    a&&a.forEach((e,i)=>{if(e&&c.s[i])c.s[i].f.e=e});
+  }
+  return all;
+}
+async function pruneEyes(all){
+  const ids=all.map(c=>c.id);
+  for(const k of await idb('readonly',o=>o.getAllKeys())||[])if(!ids.includes(k))await idb('readwrite',o=>o.delete(k));
+}
+// face gestures: three takes each, recorded by the user
+let gest=load('gest2',null),rec=null,cur=null,armed=false,hist=[],votes=[],onset=0;
+if(!gest&&dwell===0)dwell=1200;
+const shapes=r=>r.faceBlendshapes[0].categories.filter(c=>/^(mouth|jaw|eyeBlink)/.test(c.categoryName)).map(c=>c.score);
+const sub=(a,b)=>a.map((v,i)=>v-b[i]),mul=(a,b)=>a.reduce((s,v,i)=>s+v*b[i],0),len=a=>Math.sqrt(mul(a,a));
+const avg=l=>l[0].map((_,j)=>l.reduce((s,x)=>s+x[j],0)/l.length);
+function classify(x){
+  const v=sub(x,gest.n);let best=null,min=.75;
+  for(const[g,t]of gest.t){
+    const d=sub(t,gest.n),k=mul(v,d)/mul(d,d),res=len(sub(v,d.map(q=>q*k)))/len(d);
+    if(k>.5&&res<min){best=g;min=res}
+  }
+  return best;
+}
+const names=['ουδέτερο πρόσωπο','ΕΠΙΛΟΓΗ: σούφρωσε τα χείλη σαν φιλί','ΚΕΝΟ: χαμογέλα πλατιά','ΔΙΑΓΡΑΦΗ: κλείσε το δεξί μάτι, το αριστερό ανοιχτό'];
+function startRec(){
+  rec={list:[0,1,1,1,2,2,2,3,3,3],i:0,t:0,f:[],n:null,out:[],note:''};
+  path=prac=null;ball.style.display='none';track.style.display='block';
+}
+function record(dt,r){
+  if(!r){tip.textContent='Δεν βλέπω το πρόσωπό σου.';return}
+  rec.t+=dt;
+  const g=rec.list[rec.i],head=(g?'Λήψη '+((rec.i-1)%3+1)+' από 3. ':'')+names[g]+'. ';
+  if(rec.t<3000){tip.textContent=rec.note+head+'Ετοιμάσου: '+Math.ceil((3000-rec.t)/1000);return}
+  tip.textContent=head+'● ΚΑΤΑΓΡΑΦΩ, κράτα το: '+Math.max(1,Math.ceil((5000-rec.t)/1000))+'″';
+  rec.f.push(shapes(r));
+  if(rec.t<5000)return;
+  let m;
+  if(!g)m=rec.n=avg(rec.f);
+  else{ // keep only the strongest frames of the take
+    const top=rec.f.sort((p,q)=>len(sub(q,rec.n))-len(sub(p,rec.n))).slice(0,Math.ceil(rec.f.length*.4));
+    m=avg(top);
+  }
+  rec.t=0;rec.f=[];rec.note='';
+  if(g){
+    if(len(sub(m,rec.n))<.25||rec.out.some(([h,t])=>h!==g&&len(sub(m,t))<.25)){rec.note='Δεν ξεχώρισε, κάνε το πιο έντονα. ';return}
+    rec.out.push([g,m]);
+  }
+  if(++rec.i<rec.list.length)return;
+  gest={n:rec.n,t:rec.out};rec=null;dwell=0;save('gest2',gest);save('dwell',0);speed();
+  track.style.display='none';ball.style.display='block';
+  say(W?'Οι κινήσεις αποθηκεύτηκαν.':'Οι κινήσεις αποθηκεύτηκαν. Κάνε τώρα βαθμονόμηση.');
+}
+// gesture is accepted when most frames of the last 0.4 s agree
+function gesture(now,r){
+  votes.push({t:now,g:classify(shapes(r))});
+  while(votes[0].t<now-400)votes.shift();
+  const g=votes[votes.length-1].g,n=votes.filter(v=>v.g===g).length;
+  if(g&&!onset)onset=now;
+  if(n<3||n<votes.length*.6)return g?'wait':null;
+  if(!g){armed=true;cur=null;onset=0;return null}
+  if(armed){armed=false;cur=g;return g}
+  return'wait';
+}
+// practice: a cursor shows the estimate and the user corrects it
+let prac=null,training=[];
+const mark=(css)=>{const e=document.body.appendChild(document.createElement('div'));e.style.cssText='position:fixed;pointer-events:none;border-radius:50%;z-index:4;display:none;'+css;return e};
+const cursor=mark('width:22px;height:22px;margin:-11px;border:4px solid #e0443a');
+const goal=mark('width:30px;height:30px;margin:-15px;background:#2e9e5b');
+const spots=[[.25,.17],[.75,.17],[.25,.5],[.75,.5],[.25,.83],[.75,.83],[.08,.05],[.92,.05],[.5,.33],[.5,.67],[.08,.95],[.92,.95]];
+function nextSpot(){
+  const g=grid.getBoundingClientRect(),[x,y]=spots[prac.i];
+  prac.x=g.left+g.width*x;prac.y=g.top+g.height*y;prac.s=null;
+  Object.assign(goal.style,{display:'block',left:prac.x+'px',top:prac.y+'px',background:'#2e9e5b'});
+}
+function startPractice(){
+  if(!W){say('Κάνε πρώτα βαθμονόμηση ή πάτα «Αποθηκευμένη».');return}
+  prac={i:0,t:0,err:[]};center=null;fix=[0,0];open=null;draw();nextSpot();
+}
+function capture(){
+  if(!prac||prac.s)return;
+  prac.s=[];prac.t=performance.now();goal.style.background='var(--hot)';
+}
+document.addEventListener('click',e=>{if(!e.target.closest('#bar,#go'))capture()});
+function practise(now,f){
+  say('Κοίτα τον πράσινο κύκλο (όχι τον κέρσορα) και άγγιξε την οθόνη ή κάνε την επιλογή. '+(prac.i+1)+' από 12.');
+  if(!prac.s||!f)return;
+  if(now-prac.t>300)prac.s.push({f,x:prac.x,y:prac.y});
+  if(now-prac.t<1300)return;
+  if(prac.s.length<8){nextSpot();return}
+  // test both models on this target before they learn from it
+  const miss=withNet=>{const[px,py]=avg(prac.s.map(q=>predict(q.f,withNet)));return Math.hypot(px-prac.x,py-prac.y)};
+  if(net)scores=[...scores,[miss(false),miss(true)]].slice(-12);
+  prac.err.push(miss(!!net?.use));
+  for(let n=0;n<3;n++)training.push(...prac.s);
+  train(training);
+  if(net&&scores.length>=6){
+    const sum=k=>scores.reduce((a,q)=>a+q[k],0);
+    net.use=sum(1)<sum(0)*.95;save('net',net);
+  }
+  const all=load('cals',[]);
+  if(all.length){
+    const c=all[all.length-1],at=c.s.length;
+    c.s.push(...prac.s.map(q=>({f:q.f,x:q.x/innerWidth,y:q.y/innerHeight})));
+    if(save('cals',all))addEyes(c.id,at,prac.s.map(q=>q.f.e));
+  }
+  if(++prac.i<12){nextSpot();return}
+  const half=a=>Math.round(a.reduce((p,q)=>p+q,0)/a.length);
+  alert('Μέση αστοχία: στα πρώτα 6 σημεία '+half(prac.err.slice(0,6))+' px, στα τελευταία 6 '+half(prac.err.slice(6))+' px. Νευρωνικό δίκτυο: '+(net?.use?'ενεργό (βοηθάει).':'ανενεργό (δεν βοηθάει ακόμα).'));
+  prac=null;goal.style.display='none';
+}
+function act(g){
+  if(g===1){
+    const h=hist.find(e=>(onset||e.t)-e.t<250); // key looked at just before the mouth moved
+    if(h&&h.i>=0)press(h.i);
+    return;
+  }
+  if(g===2){learn(text.split(' ').pop());text+=' '}else text=text.slice(0,-1);
+  open=null;draw();
+}
+// follow-the-dot calibration
+let path=null;
+const track=document.body.appendChild(document.createElement('div'));
+track.style.cssText='position:fixed;inset:0;background:var(--bg);z-index:6;display:none';
+const tip=track.appendChild(document.createElement('p'));
+tip.style.cssText='position:absolute;left:25%;right:25%;top:15%;text-align:center;font-size:.9rem';
+const ball=track.appendChild(document.createElement('div'));
+ball.style.cssText='position:absolute;width:30px;height:30px;margin:-15px;border-radius:50%;background:radial-gradient(circle,#fff 0 4px,#e0443a 5px)';
+// zigzag over 9 rows, then down the columns, all inside the keyboard area
+const route=[];
+for(let i=0;i<9;i++){const y=4+i*11,x=i%2?[94,6]:[6,94];route.push([x[0],y],[x[1],y])}
+[94,72,50,28,6].forEach((x,i)=>route.push([x,i%2?4:92],[x,i%2?92:4]));
+// the dot rests at every turn; returns x, y and whether the eyes can be trusted there
+const HOLD=700,SPEED=.015; // ms of rest, percent of screen per ms
+const at=t=>{
+  for(let i=0;i<route.length;i++){
+    const[x,y]=route[i];
+    if(t<=HOLD)return[x,y,true];
+    t-=HOLD;
+    if(i===route.length-1)break;
+    const[u,v]=route[i+1],l=Math.hypot(u-x,v-y),ms=l/SPEED;
+    if(t<ms)return[x+(u-x)*t/ms,y+(v-y)*t/ms,t>250]; // just after leaving, the eyes are catching up
+    t-=ms;
+  }
+  return null;
+};
+// people trail the dot by different amounts: keep the delay that fits this run best
+function bestLag(samples,place){
+  let best;
+  for(const lag of[0,50,100,150,200,250]){
+    const d=samples.map(q=>{const[x,y]=place(at(Math.max(q.t-lag,0)));return{f:q.f,x,y}});
+    stats(d);W=fit(d);
+    const err=d.reduce((a,q)=>{const[x,y]=ridge(q.f);return a+Math.hypot(x-q.x,y-q.y)},0);
+    if(!best||err<best.err)best={err,d,lag};
+  }
+  W=null;
+  return best;
+}
+function startPath(){
+  net=null;scores=[];
+  prac=null;W=null;refs=[];open=null;draw();unlight();goal.style.display=cursor.style.display='none';video.style.display='none';
+  path={t:-2500,s:[],p:[],n:0,blink:-1e4,paused:false};track.style.display='block';
+}
+function follow(dt,f,c){
+  if(path.paused)return;
+  if(!c){tip.textContent='Δεν βλέπω το πρόσωπό σου.';return}
+  const moved=path.p[0]&&drift(c,path.p[0]);
+  if(moved){tip.textContent=moved+'.';return} // waits until the head is back
+  path.t+=dt;
+  const g=grid.getBoundingClientRect(),place=([x,y])=>[g.left+g.width*x/100,g.top+g.height*(y-4)/88];
+  const q=at(Math.max(path.t,0));
+  if(!q){
+    const{s:samples,p}=path;path=null;track.style.display='none';
+    if(samples.length<200){say('Δεν έφτασαν τα δεδομένα. Ξαναδοκίμασε με περισσότερο φως.');return}
+    finish(bestLag(samples,place).d,p);return;
+  }
+  const[bx,by]=place(q);ball.style.left=bx+'px';ball.style.top=by+'px';
+  tip.textContent=path.t<0?'Κοίτα τη λευκή τελεία και ακολούθησέ την. Άγγιξε την οθόνη για παύση.':'';
+  if(!f){ // blink: also drop the frames just before it
+    path.blink=path.t;
+    while(path.s.length&&path.s[path.s.length-1].t>path.t-100)path.s.pop();
+    return;
+  }
+  if(path.t>300&&path.t-path.blink>150&&at(path.t-100)[2]){
+    path.s.push({f,t:path.t});
+    if(path.n++%30===0)path.p.push(c);
+  }
+}
+track.onclick=e=>{
+  if(!path||e.target.closest('button'))return;
+  path.paused=!path.paused;
+  if(path.paused){tip.textContent='Παύση. Ξεκούρασε τα μάτια και άγγιξε για συνέχεια.';return}
+  path.t=Math.max(path.t-1500,-1000); // go back a little and record that part again
+  path.s=path.s.filter(q=>q.t<path.t);
+};
+function apply(sessions){
+  training=sessions.flatMap(c=>c.s.map(q=>({f:q.f,x:q.x*innerWidth,y:q.y*innerHeight})));train(training);
+  refs=sessions.flatMap(c=>c.p);sx=null;last=[];held=0;
+}
+function unlight(){keys.forEach(k=>{k.classList.remove('on');k.style.setProperty('--p','0%')})}
+const median=a=>[...a].sort((p,q)=>p-q)[a.length>>1];
+// One Euro filter: heavy smoothing while the gaze rests, light when it moves
+const euro={t:0,x:0,y:0,dx:0,dy:0};
+function smooth(now,px,py){
+  const dt=(now-euro.t)/1000;euro.t=now;
+  if(sx===null||dt>.5||dt<=0)Object.assign(euro,{x:px,y:py,dx:0,dy:0});
+  else{
+    const alpha=hz=>1/(1+1/(2*Math.PI*hz*dt));
+    euro.dx+=alpha(1)*((px-euro.x)/dt-euro.dx);euro.dy+=alpha(1)*((py-euro.y)/dt-euro.dy);
+    // 0.8 Hz at rest (lower = steadier), 1.5 = how fast it lets go when the eyes move
+    const a=alpha(.8+1.5*Math.hypot(euro.dx,euro.dy)/innerHeight);
+    euro.x+=a*(px-euro.x);euro.y+=a*(py-euro.y);
+  }
+  sx=euro.x;sy=euro.y;
+}
+// centre correction: one look at a dot removes a constant shift
+let fix=[0,0],center=null;
+function startCenter(){
+  if(!W){say('Κάνε πρώτα βαθμονόμηση ή πάτα «Αποθηκευμένη».');return}
+  prac=null;open=null;draw();unlight();cursor.style.display='none';
+  const g=grid.getBoundingClientRect();
+  center={t:performance.now(),s:[],x:g.left+g.width/2,y:g.top+g.height/2};
+  Object.assign(goal.style,{display:'block',left:center.x+'px',top:center.y+'px',background:'#2e9e5b'});
+}
+function recentre(now,f){
+  say('Κοίτα την πράσινη κουκκίδα.');
+  const t=now-center.t;
+  if(t>700&&f)center.s.push(predict(f));
+  if(t<1900)return;
+  const c=center;center=null;goal.style.display='none';sx=null;last=[];held=0;wait=now+1500;
+  if(c.s.length<8){say('Δεν είδα καλά τα μάτια σου. Δοκίμασε ξανά.');return}
+  const d=[c.x-median(c.s.map(q=>q[0])),c.y-median(c.s.map(q=>q[1]))];
+  if(Math.hypot(...d)>innerHeight*.2){say('Μεγάλη απόκλιση. Κάνε νέα βαθμονόμηση.');return}
+  fix=d;say('Το κέντρο διορθώθηκε.');
+}
+$('#mid').onclick=startCenter;
+function frame(now){
+  requestAnimationFrame(frame);
+  if(video.readyState<2||video.currentTime===seen)return;
+  seen=video.currentTime;
+  const dt=Math.min(now-prev,100);prev=now;
+  const r=model.detectForVideo(video,now);
+  const face=r.faceLandmarks.length>0;
+  const f=face?features(r):null,c=face?pose(r):null;
+  if(rec){record(dt,face?r:null);return}
+  if(path){follow(dt,f,c);return}
+  if(!W)return;
+  cursor.style.display=center?'none':'block';
+  if(dwell===0&&face&&!center){
+    const g=gesture(now,r);
+    if(g){
+      if(prac){if(g===1)capture()}else if(g!=='wait'){act(g);say('Κίνηση: '+['','επιλογή','κενό','διαγραφή'][g])}
+      if(!prac||!prac.s)return;
+    }
+  }
+  const off=!c?'Δεν βλέπω το πρόσωπό σου':refs.length&&refs.every(o=>drift(c,o))?drift(c,refs[refs.length>>1]):'';
+  video.style.display=off?'block':'none';
+  if(off){say(off+'.');held=0;last=[];sx=null;unlight();return}
+  if(center){recentre(now,f);return}
+  if(!prac&&now>wait)say(dwell?'Κράτα το βλέμμα σε ένα πλήκτρο.':'Κοίτα ένα πλήκτρο και κάνε την επιλογή.');
+  if(!f)return; // blink: keep the progress
+  const raw=predict(f);
+  last.push([raw[0]+fix[0],raw[1]+fix[1]]);
+  if(last.length>3)last.shift();
+  const px=median(last.map(p=>p[0])),py=median(last.map(p=>p[1]));
+  smooth(now,px,py);
+  const inside=(k,m)=>{const b=k.getBoundingClientRect();return sx>=b.left-m&&sx<=b.right+m&&sy>=b.top-m&&sy<=b.bottom+m};
+  // stay on the current key until the gaze clearly leaves it
+  // empty keys can't be chosen; likely letters pull a little (at most 40 px)
+  const pull=chances();
+  const score=j=>{const b=keys[j].getBoundingClientRect();return Math.hypot(sx-b.x-b.width/2,sy-b.y-b.height/2)-40*pull[j]};
+  const free=keys.map((k,j)=>j).filter(j=>keys[j].textContent);
+  const best=free.reduce((m,j)=>score(j)<score(m)?j:m);
+  const i=free.includes(hot)&&score(hot)<score(best)+25?hot:best;
+  // outside practice the cursor only ever sits on the centre of a key
+  if(!prac){const b=keys[i].getBoundingClientRect();Object.assign(cursor.style,{left:b.x+b.width/2+'px',top:b.y+b.height*.8+'px'})}
+  if(i!==hot){hot=i;held=0}
+  const gr=grid.getBoundingClientRect(),clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+  sx=clamp(sx,gr.left+1,gr.right-1);sy=clamp(sy,gr.top+1,gr.bottom-1);
+  if(prac)Object.assign(cursor.style,{left:sx+'px',top:sy+'px'});
+  if(prac){unlight();practise(now,f);return}
+  hist.push({t:now,i});while(hist[0].t<now-1000)hist.shift();
+  if(dwell&&i>=0&&now>wait)held+=dt;
+  unlight();
+  if(i>=0){keys[i].classList.add('on');keys[i].style.setProperty('--p',(dwell?Math.min(100,held/dwell*100):0)+'%')}
+  if(dwell&&held>dwell){press(i);held=0;wait=now+500}
+}
+async function start(useSaved,gestures){
+  const next=async()=>useSaved?apply(await withEyes(load('cals',[]))):gestures?startRec():startPath();
+  if(useSaved&&!load('cals',[]).length){say('Δεν υπάρχει αποθηκευμένη βαθμονόμηση.');return}
+  center=null;goal.style.display='none';
+  awake();window.speechSynthesis?.speak(new SpeechSynthesisUtterance('')); // unlocks speech on iOS
+  if(model){next();return}
+  if(loading)return;
+  loading=true;
+  const go=$('#go');go.disabled=true;msg.textContent='Φόρτωση, περίμενε λίγο…';
+  try{
+    video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}}});
+    await video.play();
+    const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const v=await import(base+'/vision_bundle.mjs');
+    model=await v.FaceLandmarker.createFromOptions(await v.FilesetResolver.forVisionTasks(base+'/wasm'),{
+      baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task'},
+      runningMode:'VIDEO',outputFaceBlendshapes:true});
+    next();requestAnimationFrame(frame);
+  }catch(e){msg.textContent='Δεν ξεκίνησε: '+e.message+'. Έλεγξε την άδεια κάμερας, το internet και ότι η διεύθυνση αρχίζει με https.'}
+  go.disabled=false;loading=false;
+};
+const awake=()=>navigator.wakeLock?.request('screen').catch(()=>{});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&model){awake();video.play().catch(()=>{})}});
+$('#go').onclick=()=>start(false);
+$('#old').onclick=()=>start(true);
+$('#prac').onclick=()=>{if(!prac)return startPractice();prac=null;goal.style.display='none';say('Η εξάσκηση σταμάτησε.')};
+function cancel(){
+  path=rec=null;track.style.display='none';ball.style.display='block';
+  net=load('net',null);
+  const saved=load('cals',[]);if(!W&&saved.length)withEyes(saved).then(a=>{if(!W&&!path)apply(a)});
+  say('Ακυρώθηκε.');
+}
+for(const [box,top] of [[track,12]]){
+  const b=box.appendChild(Object.assign(document.createElement('button'),{textContent:'Άκυρο',onclick:cancel}));
+  b.style.cssText=`position:absolute;right:12px;top:calc(env(safe-area-inset-top) + ${top}px);padding:12px 20px;border:0;border-radius:10px;background:var(--key);color:var(--fg);font-size:1rem`;
+}
+$('#gest').onclick=()=>start(false,true);
+function speed(){$('#speed').textContent=dwell?'Χρόνος: '+String(dwell/1000).replace('.',',')+'″':'Με κινήσεις'}
+$('#speed').onclick=()=>{const t=[1200,900,700,2000,1500,...(gest?[0]:[])];dwell=t[(t.indexOf(dwell)+1)%t.length];save('dwell',dwell);speed()};speed();
+$('#clear').onclick=()=>{if(!confirm('Να διαγραφεί η αποθηκευμένη βαθμονόμηση;'))return;save('cals',[]);save('net',null);idb('readwrite',o=>o.clear());net=null;scores=[];say('Η αποθηκευμένη βαθμονόμηση διαγράφηκε.')};
+</script>
+</body>
+</html>
